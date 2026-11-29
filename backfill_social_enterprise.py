@@ -24,19 +24,17 @@ def load(date):
             r["_la"] = name; rows[r["id"]] = r
     return rows
 
-SOC_TYPES = [("community-benefit-society","community_benefit"),("co-operative-society","co_operative"),
-             ("credit-union","credit_union"),("working-mens-club","working_mens_club"),
-             ("friendly-society","friendly_society")]
+SOC_KEYS = ["co_operative","community_benefit","credit_union","friendly_club","building_society","basis_not_recorded"]
 
 def se_block(rows):
+    # registered societies classified by the FCA Mutuals register cache (build.FCA_SOC_TYPES),
+    # keyed by registration number; same scheme as the weekly runner.
     act = [r for r in rows if str(r["active"]) == "1"]
-    st = {k: 0 for _, k in SOC_TYPES}; st["other"] = 0
+    st = {k: 0 for k in SOC_KEYS}
     for r in act:
         if r["segment"] != "Societies": continue
-        t = B.slugs(r)
-        for slug, k in SOC_TYPES:
-            if slug in t: st[k] += 1; break
-        else: st["other"] += 1
+        num = (r.get("id") or "").replace("GB-MPR-","").strip()
+        st[B.FCA_SOC_TYPES.get(num, "basis_not_recorded")] += 1
     return {"cic": sum(1 for r in act if r["segment"] == "CICs"), "society_types": st}
 
 def main():

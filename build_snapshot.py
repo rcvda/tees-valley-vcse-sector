@@ -86,6 +86,9 @@ HERE = Path(__file__).resolve().parent
 SNAP_DIR = HERE/"data"/"snapshots"
 TIMESERIES = HERE/"data"/"tees-valley-vcse-timeseries.csv"
 AGGREGATES = HERE/"data"/"tees-valley-vcse-aggregates.json"
+import json as _json
+_FCA_SOC_PATH = HERE/"data"/"cache"/"fca_society_types.json"
+FCA_SOC_TYPES = _json.loads(_FCA_SOC_PATH.read_text()) if _FCA_SOC_PATH.exists() else {}
 CACHE = HERE/"data"/"cache"/"hq_geocodes.json"
 RECORDS = HERE/"data"/"cache"/"org_records.jsonl.gz"
 TS_HEADER = ["segment","borough","snapshot_date","definition","active","total","n_sources"]
@@ -257,17 +260,16 @@ def compute_rich(rows):
         vals = [v for v in vals if v is not None]
         wf[k] = round(sum(vals)); wf[k+"_n"] = len(vals)
     o["workforce"] = wf
-    # social enterprise types: CICs, and registered societies by sub-type (first match wins)
-    SOC_TYPES = [("community-benefit-society","community_benefit"),("co-operative-society","co_operative"),
-                 ("credit-union","credit_union"),("working-mens-club","working_mens_club"),
-                 ("friendly-society","friendly_society")]
-    st = {k: 0 for _, k in SOC_TYPES}; st["other"] = 0
+    # social enterprise types: CICs, and registered societies classified by the FCA
+    # Mutuals Public Register (data/cache/fca_society_types.json, keyed by registration
+    # number): two-level — Act/species, then co-op vs community-benefit basis within the
+    # 2014 Act. A society not in the cache falls to basis_not_recorded.
+    SOC_KEYS = ["co_operative","community_benefit","credit_union","friendly_club","building_society","basis_not_recorded"]
+    st = {k: 0 for k in SOC_KEYS}
     for r in active:
         if r["_seg"] != "Societies": continue
-        t = slugs(r)
-        for slug, k in SOC_TYPES:
-            if slug in t: st[k] += 1; break
-        else: st["other"] += 1
+        num = (r.get("id") or "").replace("GB-MPR-","").strip()
+        st[FCA_SOC_TYPES.get(num, "basis_not_recorded")] += 1
     o["social_enterprise"] = {"cic": sum(1 for r in active if r["_seg"] == "CICs"), "society_types": st}
     o["has_web"] = sum(1 for r in active if (r.get("url") or "").strip())
     o["web_pct"] = round(100*o["has_web"]/len(active), 1) if active else 0
