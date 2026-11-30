@@ -308,25 +308,29 @@ def main():
         for rows in csvs.values():
             for r in rows:
                 if is_vcse(r): vcse_all[r["id"]] = r
-        # Cross-border dedupe: FtC lists a cross-registered charity once per register it sits on
-        # (e.g. GB-CHC England & Wales + GB-SC Scotland), so without this it is counted twice.
-        # Collapse each linked_orgs group to one canonical record (prefer the E&W GB-CHC entry,
-        # which carries the CC income/workforce) and skip the rest. A single-registration org
-        # (e.g. Scotland-only, linked only to itself) has no duplicate and is kept.
+        # Cross-border dedupe: an organisation on more than one register (e.g. a charity registered
+        # in both England & Wales (GB-CHC) and Scotland (GB-SC)) appears as one FtC record per
+        # register and would be counted twice. Among ACTIVE orgs only, collapse a linked_orgs group
+        # to one record ONLY when its members span different register prefixes (the same body on
+        # several registers), keeping the E&W/GB-CHC entry which carries the CC income & workforce.
+        # linked_orgs also ties together DISTINCT bodies (successor registrations, renamed charities,
+        # congregations sharing a lineage); those share a single prefix and are left untouched, as
+        # are inactive records.
         def _links(r):
             try: lo = ast.literal_eval(r.get("linked_orgs") or "[]")
             except Exception: lo = []
             return [x for x in lo if x] or [r["id"]]
         def _rank(oid):
-            for i, pre in enumerate(("GB-CHC-", "GB-COH-", "GB-SC-", "GB-NIC-")):
+            for i, pre in enumerate(("GB-CHC-", "GB-COH-", "GB-SC-", "GB-NIC-", "GB-MPR-", "GB-CASC-")):
                 if oid.startswith(pre): return i
             return 99
         _grp = {}
-        for _oid, _r in vcse_all.items():
-            _grp.setdefault(frozenset(_links(_r)), []).append(_oid)
+        for _r in vcse_all.values():
+            if _r.get("active") != "True": continue
+            _grp.setdefault(frozenset(_links(_r)), []).append(_r["id"])
         skip = set()
         for _oids in _grp.values():
-            if len(_oids) > 1:
+            if len(_oids) > 1 and len({o.rsplit("-", 1)[0] for o in _oids}) > 1:
                 _keep = sorted(_oids, key=lambda o: (_rank(o), o))[0]
                 skip |= {o for o in _oids if o != _keep}
         if skip: print(f"cross-border dedupe: {len(skip)} duplicate register entr{'y' if len(skip)==1 else 'ies'} collapsed")
