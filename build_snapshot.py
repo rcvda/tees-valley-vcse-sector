@@ -229,7 +229,10 @@ def compute_rich(rows):
     }
     dc = Counter((decade_of(r), r["_seg"]) for r in active if decade_of(r))
     o["decades"] = {k: {s: dc.get((k,s),0) for s in SEGMENTS} for k in DECADES}
-    incomes = [income_of(r) for r in active]
+    # income & workforce are CHARITIES-ONLY: only charities publish income/employee/
+    # volunteer/trustee figures, so FtC latestIncome etc. are null for CICs, societies
+    # and CASCs. Counting them would wrongly swell no_income and the "none" size band.
+    incomes = [income_of(r) for r in char]
     have = [v for v in incomes if v is not None]
     o["no_income"] = sum(1 for v in incomes if v is None)
     o["income_bands"] = {lab: 0 for lab,_ in BANDS}
@@ -244,7 +247,7 @@ def compute_rich(rows):
                           "top25": round(100*sum(sh[:25])/sv) if sv else 0}
     def bucket(v): return "none" if v is None else ("large" if v>=100000 else ("medium" if v>=10000 else "small"))
     size = {k: {"n":0,"val":0.0} for k in ("large","medium","small","none")}
-    for r in active:
+    for r in char:
         v = income_of(r); b = bucket(v); size[b]["n"] += 1; size[b]["val"] += (v or 0)
     for k in size:
         size[k]["pct"] = round(100*size[k]["val"]/sv) if sv else 0
@@ -256,7 +259,7 @@ def compute_rich(rows):
     wf = {}
     for f, k in (("latestEmployees","employees"),("latestVolunteers","volunteers"),
                  ("trusteeCount","trustees"),("latestSpending","spending")):
-        vals = [num((r.get("_rec") or {}).get(f)) for r in active]
+        vals = [num((r.get("_rec") or {}).get(f)) for r in char]
         vals = [v for v in vals if v is not None]
         wf[k] = round(sum(vals)); wf[k+"_n"] = len(vals)
     o["workforce"] = wf
@@ -305,6 +308,28 @@ def main():
         for rows in csvs.values():
             for r in rows:
                 if is_vcse(r): vcse_all[r["id"]] = r
+        # Cross-border dedupe: FtC lists a cross-registered charity once per register it sits on
+        # (e.g. GB-CHC England & Wales + GB-SC Scotland), so without this it is counted twice.
+        # Collapse each linked_orgs group to one canonical record (prefer the E&W GB-CHC entry,
+        # which carries the CC income/workforce) and skip the rest. A single-registration org
+        # (e.g. Scotland-only, linked only to itself) has no duplicate and is kept.
+        def _links(r):
+            try: lo = ast.literal_eval(r.get("linked_orgs") or "[]")
+            except Exception: lo = []
+            return [x for x in lo if x] or [r["id"]]
+        def _rank(oid):
+            for i, pre in enumerate(("GB-CHC-", "GB-COH-", "GB-SC-", "GB-NIC-")):
+                if oid.startswith(pre): return i
+            return 99
+        _grp = {}
+        for _oid, _r in vcse_all.items():
+            _grp.setdefault(frozenset(_links(_r)), []).append(_oid)
+        skip = set()
+        for _oids in _grp.values():
+            if len(_oids) > 1:
+                _keep = sorted(_oids, key=lambda o: (_rank(o), o))[0]
+                skip |= {o for o in _oids if o != _keep}
+        if skip: print(f"cross-border dedupe: {len(skip)} duplicate register entr{'y' if len(skip)==1 else 'ies'} collapsed")
         fetched = refresh_hq(list(vcse_all.values()), cache, s, records)
         print(f"hq cache: {len(cache)} entries; full records held: {len(records)} ({fetched} fetched this run)")
         week_records = []
@@ -312,6 +337,7 @@ def main():
             act, tot, snap = Counter(), Counter(), []
             for r in csvs[code]:
                 if not is_vcse(r): continue
+                if r["id"] in skip: continue
                 rec = cache.get(r["id"])
                 if not rec or rec.get("geoCode") != code: continue
                 seg = segment(slugs(r))
