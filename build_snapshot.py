@@ -38,6 +38,7 @@ import ast, csv, gzip, io, json, os, datetime, time, statistics
 from collections import Counter
 from pathlib import Path
 import requests
+import concurrent.futures, threading
 
 FTC = "https://findthatcharity.uk"
 BOROUGHS = [("E06000001","Hartlepool"),("E06000002","Middlesbrough"),
@@ -91,6 +92,8 @@ _FCA_SOC_PATH = HERE/"data"/"cache"/"fca_society_types.json"
 FCA_SOC_TYPES = _json.loads(_FCA_SOC_PATH.read_text()) if _FCA_SOC_PATH.exists() else {}
 CACHE = HERE/"data"/"cache"/"hq_geocodes.json"
 RECORDS = HERE/"data"/"cache"/"org_records.jsonl.gz"
+LINKED_DATES = HERE/"data"/"cache"/"linked_dates.json"   # orgid -> {"date","name","removed"}; linked COH/predecessor dates, cached permanently (dates do not change)
+CURATED_PRED = HERE/"data"/"curated_predecessors.json"   # orgid -> {"date","ref","source","confidence","note"}; adjudicated predecessors FtC does not link (e.g. CIC->charity, unincorporated transfers)
 TS_HEADER = ["segment","borough","snapshot_date","definition","active","total","n_sources"]
 SNAP_HEADER = ["id","name","charityNumber","companyNumber","postalCode","segment",
                "active","dateRegistered","dateRemoved","latestIncome"]   # legacy order kept
@@ -99,6 +102,7 @@ SNAP_HEADER = ["id","name","charityNumber","companyNumber","postalCode","segment
 RECORD_FIELDS = ["latestFinancialYearEnd","latestSpending","latestEmployees",
                  "latestVolunteers","trusteeCount","description","telephone","email"]
 DERIVED = ["borough","laCode","hqGeoCode"]
+AGE_COLS = ["linkGroup","earliestRegistration"]   # the resolved FtC+curated lineage, and the earliest registration/incorporation date across it
 SNAPSHOT_DATE = os.environ.get("SNAPSHOT_DATE") or datetime.date.today().isoformat()
 
 def slugs(r):
@@ -120,12 +124,57 @@ def band_of(v):
     for lab, lo in BANDS:
         if v >= lo: return lab
     return "Under 10k"
-def decade_of(r):
-    d = r.get("dateRegistered","")
+def _d10(d):
+    return (d or "")[:10]
+def decade_from(d):
     if not d or len(d) < 4: return None
     try: y = int(d[:4])
     except Exception: return None
     return "Pre-1960" if y < 1960 else f"{(y//10)*10}s"
+def decade_of(r):
+    """Decade of the organisation's EARLIEST registration across its lineage
+    (_earliest); falls back to its own dateRegistered if not yet resolved."""
+    return decade_from(r.get("_earliest") or r.get("dateRegistered",""))
+
+def linked_orgids(r):
+    """FtC-linked orgids for a CSV row (the linked_orgs column), excluding blanks."""
+    try: lo = ast.literal_eval(r.get("linked_orgs") or "[]")
+    except Exception: lo = []
+    return [x for x in lo if x]
+
+def load_json(path, default):
+    if path.exists():
+        try: return json.loads(path.read_text())
+        except Exception: return default
+    return default
+
+def earliest_registration(r, records, linked_cache, curated):
+    """Earliest registration/incorporation date (YYYY-MM-DD) across the org's own
+    date, every FtC-linked orgid's date, and any curated predecessor date. Returns
+    "" when no dated record is available (e.g. CASCs carry no registration date)."""
+    cands = []
+    own = _d10(r.get("dateRegistered"))
+    if own: cands.append(own)
+    for oid in linked_orgids(r):
+        if oid == r.get("id"): continue
+        rec = records.get(oid)
+        d = _d10(rec.get("dateRegistered")) if rec else linked_cache.get(oid, {}).get("date","")
+        if d: cands.append(d)
+    cur = curated.get(r.get("id"))
+    if cur and cur.get("date"): cands.append(_d10(cur["date"]))
+    cands = [c for c in cands if len(c) >= 4]
+    return min(cands) if cands else ""
+
+def age_years(d, asof):
+    """Age in years of date d as at the snapshot date asof (both YYYY-MM-DD)."""
+    if not d or len(d) < 4: return None
+    try:
+        p = (d.split("-") + ["1","1"])[:3]
+        born = datetime.date(int(p[0]), int(p[1] or 1), int(p[2] or 1))
+        y = (asof.split("-") + ["1","1"])[:3]
+        ref = datetime.date(int(y[0]), int(y[1] or 1), int(y[2] or 1))
+        return max((ref - born).days / 365.25, 0.0)
+    except Exception: return None
 
 def fetch_csv(code, session):
     r = session.get(FTC+"/", params={"q":"","location":code,"filetype":"csv"}, timeout=120)
@@ -172,26 +221,43 @@ def refresh_hq(vcse_rows, cache, session, records):
         if rec is None or rec.get("dm","") != dm or r["id"] not in records:
             need.append((r["id"], dm))
     fetched, failed = 0, {}
+    _local = threading.local()
+    def _sess():
+        s = getattr(_local, "s", None)
+        if s is None:
+            s = _local.s = requests.Session()
+        return s
     def one(oid, dm):
-        resp = session.get(f"{FTC}/orgid/{oid}.json", timeout=30)
+        resp = _sess().get(f"{FTC}/orgid/{oid}.json", timeout=(10, 30))
         if resp.status_code == 404:
-            cache[oid] = {"geoCode":"","dm":dm,"missing":True}; return
+            return ("missing", None)
         resp.raise_for_status()
-        data = resp.json()
-        records[oid] = data
-        cache[oid] = {"geoCode":hq_of(data),"dm":dm}
-    # first pass, then up to two retry passes with back-off, for transient errors
+        return ("ok", resp.json())
+    # Concurrent fetch; up to three passes with back-off, for transient errors.
+    # Workers only do the HTTP GET and return data — all cache/records mutation
+    # happens here in the main thread, so there are no shared-state races and the
+    # output is identical to the old sequential version, just far faster. This
+    # keeps a full Find That Charity re-import (which bumps dateModified on
+    # thousands of orgs at once) inside the job budget instead of hanging it.
     todo = list(need)
     for attempt in range(3):
         if attempt: time.sleep(10*attempt)
         nxt = []
-        for oid, dm in todo:
-            try:
-                one(oid, dm); fetched += 1; failed.pop(oid, None)
-            except Exception as e:
-                failed[oid] = f"{type(e).__name__}: {str(e)[:120]}"
-                nxt.append((oid, dm))
-            time.sleep(0.15)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+            futs = {ex.submit(one, oid, dm): (oid, dm) for oid, dm in todo}
+            for fut in concurrent.futures.as_completed(futs):
+                oid, dm = futs[fut]
+                try:
+                    status, data = fut.result()
+                    if status == "missing":
+                        cache[oid] = {"geoCode":"","dm":dm,"missing":True}
+                    else:
+                        records[oid] = data
+                        cache[oid] = {"geoCode":hq_of(data),"dm":dm}
+                    fetched += 1; failed.pop(oid, None)
+                except Exception as e:
+                    failed[oid] = f"{type(e).__name__}: {str(e)[:120]}"
+                    nxt.append((oid, dm))
         todo = nxt
         if not todo: break
     for oid, err in failed.items():
@@ -202,6 +268,39 @@ def refresh_hq(vcse_rows, cache, session, records):
     refresh_hq.failed = failed
     if failed:
         print(f"WARNING: {len(failed)} org record(s) could not be fetched after 3 attempts:")
+        for oid, err in sorted(failed.items()): print(f"  {oid}  {err}")
+    return fetched
+
+def refresh_linked_dates(based_rows, records, linked_cache, session):
+    """Fetch and cache the registration/incorporation date of every FtC-linked
+    orgid we do not already hold — the company (GB-COH) record, a removed
+    predecessor, a sibling registration. Dates never change, so each orgid is
+    fetched once and kept forever."""
+    want = set()
+    for r in based_rows:
+        for oid in linked_orgids(r):
+            want.add(oid)
+    need = [oid for oid in sorted(want)
+            if oid not in records and oid not in linked_cache]
+    fetched, failed = 0, {}
+    for oid in need:
+        try:
+            resp = session.get(f"{FTC}/orgid/{oid}.json", timeout=30)
+            if resp.status_code == 404:
+                linked_cache[oid] = {"date":"","name":"","removed":"","missing":True}
+            else:
+                resp.raise_for_status()
+                d = resp.json()
+                linked_cache[oid] = {"date":_d10(d.get("dateRegistered")),
+                                     "name":d.get("name",""),
+                                     "removed":_d10(d.get("dateRemoved"))}
+            fetched += 1
+        except Exception as e:
+            failed[oid] = f"{type(e).__name__}: {str(e)[:100]}"
+        time.sleep(0.15)
+    refresh_linked_dates.failed = failed
+    if failed:
+        print(f"WARNING: {len(failed)} linked orgid date(s) could not be fetched:")
         for oid, err in sorted(failed.items()): print(f"  {oid}  {err}")
     return fetched
 
@@ -229,6 +328,31 @@ def compute_rich(rows):
     }
     dc = Counter((decade_of(r), r["_seg"]) for r in active if decade_of(r))
     o["decades"] = {k: {s: dc.get((k,s),0) for s in SEGMENTS} for k in DECADES}
+    # age / formation — measured on each org's EARLIEST registration across its
+    # lineage (_earliest), as at the snapshot date. Organisations with no dated
+    # record (CASCs) are excluded from the age stats but still counted elsewhere.
+    def _earliest_of(x): return x.get("_earliest") or x.get("dateRegistered","") or ""
+    def _agestats(rows_):
+        ages, yrs = [], []
+        for x in rows_:
+            d = _earliest_of(x); a = age_years(d, SNAPSHOT_DATE)
+            if a is not None:
+                ages.append(a)
+                if d[:4].isdigit(): yrs.append(int(d[:4]))
+        n = len(ages)
+        if not n: return {"n": 0}
+        def share(c): return round(100*c/n, 1)
+        return {"n": n,
+                "median": round(statistics.median(ages), 1),
+                "mean": round(sum(ages)/n, 1),
+                "oldest": round(max(ages), 1),
+                "formed_last_5y": share(sum(1 for a in ages if a < 5)),
+                "formed_last_10y": share(sum(1 for a in ages if a < 10)),
+                "over_25y": share(sum(1 for a in ages if a >= 25)),
+                "pre_2000": share(sum(1 for y in yrs if y < 2000))}
+    o["age"] = {"all": _agestats(active),
+                "charities": _agestats(char),
+                "by_segment": {seg: _agestats([r for r in active if r["_seg"]==seg]) for seg in SEGMENTS}}
     # income & workforce are CHARITIES-ONLY: only charities publish income/employee/
     # volunteer/trustee figures, so FtC latestIncome etc. are null for CICs, societies
     # and CASCs. Counting them would wrongly swell no_income and the "none" size band.
@@ -290,6 +414,8 @@ def main():
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     cache = load_cache()
     records = load_records()
+    linked_cache = load_json(LINKED_DATES, {})
+    curated = load_json(CURATED_PRED, {})
     summary = []
     based = {name: [] for name in BOROUGH_NAMES}   # annotated based-in VCSE rows per borough
     with requests.Session() as s:
@@ -303,7 +429,7 @@ def main():
             for c in fetched_csv[code][1]:
                 if c not in ftc_cols: ftc_cols.append(c)
         extra_cols = [c for c in ftc_cols if c not in SNAP_HEADER]
-        header = SNAP_HEADER + extra_cols + RECORD_FIELDS + DERIVED
+        header = SNAP_HEADER + extra_cols + RECORD_FIELDS + DERIVED + AGE_COLS
         vcse_all = {}
         for rows in csvs.values():
             for r in rows:
@@ -336,6 +462,8 @@ def main():
         if skip: print(f"cross-border dedupe: {len(skip)} duplicate register entr{'y' if len(skip)==1 else 'ies'} collapsed")
         fetched = refresh_hq(list(vcse_all.values()), cache, s, records)
         print(f"hq cache: {len(cache)} entries; full records held: {len(records)} ({fetched} fetched this run)")
+        lf = refresh_linked_dates(list(vcse_all.values()), records, linked_cache, s)
+        print(f"linked-date cache: {len(linked_cache)} entries ({lf} fetched this run)")
         week_records = []
         for code, name in BOROUGHS:
             act, tot, snap = Counter(), Counter(), []
@@ -348,6 +476,8 @@ def main():
                 r["_seg"] = seg; r["_la"] = name
                 full = records.get(r["id"]) or {}
                 r["_rec"] = full
+                r["_earliest"] = earliest_registration(r, records, linked_cache, curated)
+                r["_linkgroup"] = " ".join(linked_orgids(r) or [r["id"]])
                 if full: week_records.append(full)
                 based[name].append(r)
                 tot[seg]+=1; active = 1 if r["active"]=="True" else 0
@@ -357,7 +487,8 @@ def main():
                              r["dateRemoved"], r["latestIncome"]]
                             + [r.get(c,"") for c in extra_cols]
                             + [("" if full.get(f) is None else full.get(f)) for f in RECORD_FIELDS]
-                            + [name, code, rec.get("geoCode","")])
+                            + [name, code, rec.get("geoCode","")]
+                            + [r["_linkgroup"], r["_earliest"]])
             with open(outdir/(name+".csv"), "w", newline="", encoding="utf-8") as fh:
                 w=csv.writer(fh); w.writerow(header); w.writerows(snap)
             for seg in SEGMENTS:
@@ -379,6 +510,7 @@ def main():
         }, indent=1, ensure_ascii=False))
         if no_record: print(f"WARNING: {len(no_record)} based-in org(s) have no full record this week (see fetch-report.json)")
     CACHE.write_text(json.dumps(cache, separators=(',',':'), sort_keys=True))
+    LINKED_DATES.write_text(json.dumps(linked_cache, separators=(',',':'), sort_keys=True))
     save_records(records)
 
     # append to timeseries (counts spine), dedup on (segment,borough,date)
