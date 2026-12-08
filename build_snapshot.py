@@ -221,6 +221,8 @@ def refresh_hq(vcse_rows, cache, session, records):
         if rec is None or rec.get("dm","") != dm or r["id"] not in records:
             need.append((r["id"], dm))
     fetched, failed = 0, {}
+    total = len(need)
+    print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_hq: {total} org record(s) to fetch (12-way concurrent)", flush=True)
     _local = threading.local()
     def _sess():
         s = getattr(_local, "s", None)
@@ -239,9 +241,11 @@ def refresh_hq(vcse_rows, cache, session, records):
     # output is identical to the old sequential version, just far faster. This
     # keeps a full Find That Charity re-import (which bumps dateModified on
     # thousands of orgs at once) inside the job budget instead of hanging it.
-    todo = list(need)
+    todo = list(need); done = 0
     for attempt in range(3):
-        if attempt: time.sleep(10*attempt)
+        if attempt:
+            print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_hq: retry pass {attempt} for {len(todo)} org(s) after back-off", flush=True)
+            time.sleep(10*attempt)
         nxt = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
             futs = {ex.submit(one, oid, dm): (oid, dm) for oid, dm in todo}
@@ -258,6 +262,9 @@ def refresh_hq(vcse_rows, cache, session, records):
                 except Exception as e:
                     failed[oid] = f"{type(e).__name__}: {str(e)[:120]}"
                     nxt.append((oid, dm))
+                done += 1
+                if done % 250 == 0 or done == total:
+                    print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_hq: {done}/{total} processed, {fetched} ok, {len(failed)} pending", flush=True)
         todo = nxt
         if not todo: break
     for oid, err in failed.items():
@@ -283,21 +290,44 @@ def refresh_linked_dates(based_rows, records, linked_cache, session):
     need = [oid for oid in sorted(want)
             if oid not in records and oid not in linked_cache]
     fetched, failed = 0, {}
-    for oid in need:
-        try:
-            resp = session.get(f"{FTC}/orgid/{oid}.json", timeout=30)
-            if resp.status_code == 404:
-                linked_cache[oid] = {"date":"","name":"","removed":"","missing":True}
-            else:
-                resp.raise_for_status()
-                d = resp.json()
-                linked_cache[oid] = {"date":_d10(d.get("dateRegistered")),
-                                     "name":d.get("name",""),
-                                     "removed":_d10(d.get("dateRemoved"))}
-            fetched += 1
-        except Exception as e:
-            failed[oid] = f"{type(e).__name__}: {str(e)[:100]}"
-        time.sleep(0.15)
+    total = len(need)
+    print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_linked_dates: {total} linked orgid(s) to fetch (12-way concurrent)", flush=True)
+    _local = threading.local()
+    def _sess():
+        s = getattr(_local, "s", None)
+        if s is None:
+            s = _local.s = requests.Session()
+        return s
+    def one(oid):
+        resp = _sess().get(f"{FTC}/orgid/{oid}.json", timeout=(10, 30))
+        if resp.status_code == 404:
+            return {"date":"","name":"","removed":"","missing":True}
+        resp.raise_for_status()
+        d = resp.json()
+        return {"date":_d10(d.get("dateRegistered")),
+                "name":d.get("name",""),
+                "removed":_d10(d.get("dateRemoved"))}
+    todo = list(need); done = 0
+    for attempt in range(3):
+        if attempt:
+            print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_linked_dates: retry pass {attempt} for {len(todo)} orgid(s) after back-off", flush=True)
+            time.sleep(10*attempt)
+        nxt = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+            futs = {ex.submit(one, oid): oid for oid in todo}
+            for fut in concurrent.futures.as_completed(futs):
+                oid = futs[fut]
+                try:
+                    linked_cache[oid] = fut.result()
+                    fetched += 1; failed.pop(oid, None)
+                except Exception as e:
+                    failed[oid] = f"{type(e).__name__}: {str(e)[:100]}"
+                    nxt.append(oid)
+                done += 1
+                if done % 250 == 0 or done == total:
+                    print(f"[{datetime.datetime.now():%H:%M:%S}] refresh_linked_dates: {done}/{total} processed, {fetched} ok, {len(failed)} pending", flush=True)
+        todo = nxt
+        if not todo: break
     refresh_linked_dates.failed = failed
     if failed:
         print(f"WARNING: {len(failed)} linked orgid date(s) could not be fetched:")
@@ -419,7 +449,9 @@ def main():
     summary = []
     based = {name: [] for name in BOROUGH_NAMES}   # annotated based-in VCSE rows per borough
     with requests.Session() as s:
+        print(f"[{datetime.datetime.now():%H:%M:%S}] fetching {len(BOROUGHS)} borough CSV exports from Find That Charity...", flush=True)
         fetched_csv = {code: fetch_csv(code, s) for code,_ in BOROUGHS}
+        print(f"[{datetime.datetime.now():%H:%M:%S}] borough CSVs fetched", flush=True)
         csvs = {code: v[0] for code, v in fetched_csv.items()}
         outdir = SNAP_DIR/SNAPSHOT_DATE; (outdir/"raw").mkdir(parents=True, exist_ok=True)
         ftc_cols = []
