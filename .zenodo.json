@@ -1,0 +1,21 @@
+{
+  "title": "Tees Valley VCSE Sector Size (based-in) — a weekly time series",
+  "description": "A living, weekly-updated time series of registered VCSE organisations based in each Tees Valley local authority (registered charities and CIOs, Community Interest Companies, registered societies/mutuals, and Community Amateur Sports Clubs), built from Find That Charity using the registered-office (based-in) rule. Published by Redcar & Cleveland Voluntary Development Agency (RCVDA).",
+  "upload_type": "dataset",
+  "access_right": "open",
+  "license": "cc-by-4.0",
+  "creators": [
+    {
+      "name": "Neal, Peter",
+      "orcid": "0009-0005-8101-5785",
+      "affiliation": "Redcar & Cleveland Voluntary Development Agency (RCVDA)"
+    }
+  ],
+  "keywords": [
+    "VCSE sector",
+    "Tees Valley",
+    "charities",
+    "voluntary and community sector",
+    "open data"
+  ]
+}

@@ -63,10 +63,20 @@ python build_snapshot.py
 ## Licensing
 
 - **Code** (`build_snapshot.py` and the workflow): MIT - see `LICENSE`.
-- **Data** (everything under `data/`): Creative Commons
-  Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) -
-  see `data/LICENSE`. Underlying register data is Crown copyright / Open
-  Government Licence via Find That Charity.
+- **Data** (everything under `data/`): Creative Commons Attribution 4.0
+  International (CC BY 4.0) - see `data/LICENSE`. Underlying register data is
+  Crown copyright / Open Government Licence (OGL) via Find That Charity.
+
+### Why CC BY 4.0
+
+The data licence is derived from the source, not chosen independently. The
+underlying records come from the UK charity and company regulators, via Find
+That Charity, under the Open Government Licence - which is attribution-only
+(commercial use permitted, no share-alike) and expressly compatible with CC BY
+4.0. RCVDA's compiled dataset therefore reflects its source as CC BY 4.0, the
+same basis as the sister dataset `north-east-lottery-funding`. Adding
+NonCommercial or ShareAlike terms would impose restrictions the source does not
+carry, and could not in any case bind the underlying public-register records.
 
 Author: Peter Neal (https://orcid.org/0009-0005-8101-5785).
 Publisher: Redcar and Cleveland Voluntary Development Agency (RCVDA).
