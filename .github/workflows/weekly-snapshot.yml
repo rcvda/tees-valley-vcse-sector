@@ -19,6 +19,12 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python build_snapshot.py
+      - name: Refresh CIC company-type cache and backfill the legal-form split
+        run: |
+          D=$(ls -1 data/snapshots | sort | tail -1)
+          echo "Newest snapshot: $D"
+          python refresh_cic_company_types.py "$D"
+          python backfill_cic_structure.py "$D"
       - name: Commit and push any changes
         run: |
           git config user.name "github-actions[bot]"

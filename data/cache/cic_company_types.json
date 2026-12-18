@@ -2823,9 +2823,45 @@
 "status": "Active",
 "type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
 },
+"12152023": {
+"status": "Liquidation",
+"type": "Private limited Company Community Interest Company (CIC)"
+},
+"17584537": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17589413": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17591318": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17599638": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17606099": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17609539": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17610499": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
+"17612751": {
+"status": "Active",
+"type": "Private company limited by guarantee without share capital Community Interest Company (CIC)"
+},
 "_meta": {
-"checked": "2026-11-26",
-"note": "Looked up for every based-in CIC in the 2026-11-25 snapshot (active and inactive).",
+"checked": "2026-12-18",
+"note": "Looked up for every based-in CIC appearing in the snapshots (active and inactive); refreshed incrementally for new CICs.",
 "source": "Companies House public company pages, find-and-update.company-information.service.gov.uk/company/<number>, field 'Company type' and 'Company status'"
 }
 }
