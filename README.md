@@ -67,6 +67,13 @@ indicative and noisiest where numbers are small.
 
 No API keys are required - all sources are public.
 
+## Changes
+
+Notable data and method changes are recorded in [`CHANGELOG.md`](CHANGELOG.md),
+most recent first. Routine weekly snapshots are automated and not listed
+individually. Points before 2026-11-24 are reconstructed estimates, not live
+captures (see the provenance note in the changelog).
+
 ## Reproduce locally
 
 ```
