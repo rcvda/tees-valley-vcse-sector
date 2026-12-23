@@ -32,20 +32,35 @@ Nothing fetched is discarded (RCVDA `DATA-STANDARD.md` §2-3, preserve by defaul
   `linked_orgs_verified`, `organisationType`, `organisationTypePrimary`, `source`, plus any
   FTC adds later), then `latestFinancialYearEnd`, `latestSpending`, `latestEmployees`,
   `latestVolunteers`, `trusteeCount`, `description`, `telephone`, `email` from the full
-  record, then `borough`, `laCode`, `hqGeoCode`.
+  record, then `borough`, `laCode`, `hqGeoCode`, `hqLSOA` (the 2021 LSOA of the
+  registered-office postcode).
 - `data/tees-valley-vcse-aggregates.json` - per-snapshot summary analytics for the
   dashboard (a summary only; the full data is in the files above), now including
-  `workforce` (employees, volunteers, trustees, spending and the number reporting each).
+  `workforce` (employees, volunteers, trustees, spending and the number reporting each),
+  and `by_lsoa` - active VCSE counts per 2021 LSOA (E01), each keyed to its headline
+  borough so the sub-borough sums reconcile exactly to the borough totals (from 2026-12-23).
 - `data/snapshots/<date>/fetch-report.json` - completeness check for that week: based-in
   organisations, full records written, any organisation without a full record, and any
   fetch errors (each record fetch is tried up to three times).
 - `data/cache/org_records.jsonl.gz` - full-record cache; a record is re-fetched when FTC's
   `dateModified` for it changes.
+- `data/cache/postcode_lsoa21.csv.gz` - slim lookup of postcode -> 2021 LSOA (E01) and
+  2026 LAD, filtered to the five Tees Valley authorities plus County Durham and North
+  Yorkshire, derived from the ONS Postcode Directory (ONSPD, Aug 2026; OGL v3.0) by
+  `build_postcode_lsoa.py`. Used to place each organisation at its registered-office LSOA.
 
 **Known gap:** the 2026-11-24 snapshot (the first run) kept only the 10 original
 columns; the other FTC fields and the full records for that week were not saved and
 cannot be recovered (FTC serves current records only). Every snapshot from the
 2026-11-25 re-run onwards is complete.
+
+**Postcode / sub-borough geography:** `postalCode` is populated from the full
+organisation record from 2026-12-23 onwards (FTC's CSV location export leaves it blank;
+the per-org record carries it), and `hqLSOA` (2021 LSOA) is added alongside it. Earlier
+snapshots have a blank `postalCode` and no `hqLSOA` - sub-borough geography is go-forward
+only and is not back-filled. A registered office is the legal address (often a trustee's
+home or the accountant), not where the organisation works, so sub-borough figures are
+indicative and noisiest where numbers are small.
 - `data/tees-valley-vcse-timeseries.csv` - the living spine: one row per
   `snapshot_date x borough x segment`, with the active and total counts.
   Weeks with no change are not duplicated.

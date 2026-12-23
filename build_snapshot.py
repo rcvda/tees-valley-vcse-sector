@@ -34,7 +34,7 @@ Outputs each run:
                                               FTC's dateModified for it changes (committed)
 """
 from __future__ import annotations
-import ast, csv, gzip, io, json, os, datetime, time, statistics
+import ast, csv, gzip, io, json, os, re, datetime, time, statistics
 from collections import Counter
 from pathlib import Path
 import requests
@@ -93,6 +93,7 @@ FCA_SOC_TYPES = _json.loads(_FCA_SOC_PATH.read_text()) if _FCA_SOC_PATH.exists()
 CACHE = HERE/"data"/"cache"/"hq_geocodes.json"
 RECORDS = HERE/"data"/"cache"/"org_records.jsonl.gz"
 LINKED_DATES = HERE/"data"/"cache"/"linked_dates.json"   # orgid -> {"date","name","removed"}; linked COH/predecessor dates, cached permanently (dates do not change)
+POSTCODE_LSOA = HERE/"data"/"cache"/"postcode_lsoa21.csv.gz"   # slim ONSPD (Aug 2026): normalised pcds -> (2021 LSOA, 2026 LAD), filtered to TV + neighbour LADs
 CURATED_PRED = HERE/"data"/"curated_predecessors.json"   # orgid -> {"date","ref","source","confidence","note"}; adjudicated predecessors FtC does not link (e.g. CIC->charity, unincorporated transfers)
 TS_HEADER = ["segment","borough","snapshot_date","definition","active","total","n_sources"]
 SNAP_HEADER = ["id","name","charityNumber","companyNumber","postalCode","segment",
@@ -101,7 +102,7 @@ SNAP_HEADER = ["id","name","charityNumber","companyNumber","postalCode","segment
 # record is also kept, unflattened, in records.jsonl.gz)
 RECORD_FIELDS = ["latestFinancialYearEnd","latestSpending","latestEmployees",
                  "latestVolunteers","trusteeCount","description","telephone","email"]
-DERIVED = ["borough","laCode","hqGeoCode"]
+DERIVED = ["borough","laCode","hqGeoCode","hqLSOA"]
 AGE_COLS = ["linkGroup","earliestRegistration"]   # the resolved FtC+curated lineage, and the earliest registration/incorporation date across it
 SNAPSHOT_DATE = os.environ.get("SNAPSHOT_DATE") or datetime.date.today().isoformat()
 
@@ -147,6 +148,42 @@ def load_json(path, default):
         try: return json.loads(path.read_text())
         except Exception: return default
     return default
+
+def _norm_pc(pc):
+    pc = re.sub(r"\s+", "", (pc or "").upper())
+    return pc[:-3] + " " + pc[-3:] if len(pc) > 3 else pc
+
+def _postcode_of(data):
+    pc = ((data.get("address") or {}).get("postalCode") or "").strip()
+    if pc: return pc
+    for l in (data.get("location") or []):
+        if (l.get("type") or "").upper() == "HQ":
+            return (l.get("id") or "").strip()
+    return ""
+
+def load_postcode_lsoa():
+    out = {}
+    if POSTCODE_LSOA.exists():
+        with gzip.open(POSTCODE_LSOA, "rt", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                out[_norm_pc(row["pcds"])] = (row["lsoa21cd"], row.get("lad26cd",""))
+    return out
+
+def compute_by_lsoa(based):
+    """Sub-borough active VCSE counts keyed by 2021 LSOA (E01). Each org is placed
+    at its registered-office postcode's LSOA and counted under its HEADLINE borough
+    (the FTC HQ geoCode), so the per-borough sums reconcile exactly to the headline
+    borough totals. Additive to the aggregates; does not alter the borough blocks."""
+    out = {}
+    for name in BOROUGH_NAMES:
+        for r in based[name]:
+            if r.get("active") != "True": continue
+            lsoa = r.get("_lsoa") or ""
+            if not lsoa: continue
+            e = out.setdefault(lsoa, {"borough": name, "active": 0, "by_segment": {s: 0 for s in SEGMENTS}})
+            e["active"] += 1
+            if r["_seg"] in e["by_segment"]: e["by_segment"][r["_seg"]] += 1
+    return out
 
 def earliest_registration(r, records, linked_cache, curated):
     """Earliest registration/incorporation date (YYYY-MM-DD) across the org's own
@@ -257,7 +294,7 @@ def refresh_hq(vcse_rows, cache, session, records):
                         cache[oid] = {"geoCode":"","dm":dm,"missing":True}
                     else:
                         records[oid] = data
-                        cache[oid] = {"geoCode":hq_of(data),"dm":dm}
+                        cache[oid] = {"geoCode":hq_of(data),"postcode":_postcode_of(data),"dm":dm}
                     fetched += 1; failed.pop(oid, None)
                 except Exception as e:
                     failed[oid] = f"{type(e).__name__}: {str(e)[:120]}"
@@ -446,6 +483,7 @@ def main():
     records = load_records()
     linked_cache = load_json(LINKED_DATES, {})
     curated = load_json(CURATED_PRED, {})
+    pc_lsoa = load_postcode_lsoa()
     summary = []
     based = {name: [] for name in BOROUGH_NAMES}   # annotated based-in VCSE rows per borough
     with requests.Session() as s:
@@ -493,10 +531,15 @@ def main():
                 skip |= {o for o in _oids if o != _keep}
         if skip: print(f"cross-border dedupe: {len(skip)} duplicate register entr{'y' if len(skip)==1 else 'ies'} collapsed")
         fetched = refresh_hq(list(vcse_all.values()), cache, s, records)
+        for _oid, _rec in cache.items():
+            if "postcode" not in _rec:
+                _fr = records.get(_oid)
+                if _fr: _rec["postcode"] = _postcode_of(_fr)
         print(f"hq cache: {len(cache)} entries; full records held: {len(records)} ({fetched} fetched this run)")
         lf = refresh_linked_dates(list(vcse_all.values()), records, linked_cache, s)
         print(f"linked-date cache: {len(linked_cache)} entries ({lf} fetched this run)")
         week_records = []
+        lsoa_resolved = 0; lsoa_unresolved = 0; lsoa_border = []
         for code, name in BOROUGHS:
             act, tot, snap = Counter(), Counter(), []
             for r in csvs[code]:
@@ -508,6 +551,15 @@ def main():
                 r["_seg"] = seg; r["_la"] = name
                 full = records.get(r["id"]) or {}
                 r["_rec"] = full
+                pc = (rec or {}).get("postcode") or (full.get("address") or {}).get("postalCode","")
+                lsoa, lsoa_lad = pc_lsoa.get(_norm_pc(pc), ("",""))
+                r["_pc"] = pc; r["_lsoa"] = lsoa; r["_lsoa_lad"] = lsoa_lad
+                if lsoa:
+                    lsoa_resolved += 1
+                    if lsoa_lad and lsoa_lad != code:
+                        lsoa_border.append({"id": r["id"], "headline": name, "pc": pc, "lsoa": lsoa, "lsoa_lad": lsoa_lad})
+                else:
+                    lsoa_unresolved += 1
                 r["_earliest"] = earliest_registration(r, records, linked_cache, curated)
                 r["_linkgroup"] = " ".join(linked_orgids(r) or [r["id"]])
                 if full: week_records.append(full)
@@ -515,11 +567,11 @@ def main():
                 tot[seg]+=1; active = 1 if r["active"]=="True" else 0
                 if active: act[seg]+=1
                 snap.append([r["id"], r["name"], r["charityNumber"], r["companyNumber"],
-                             r["postalCode"], seg, active, r["dateRegistered"],
+                             pc, seg, active, r["dateRegistered"],
                              r["dateRemoved"], r["latestIncome"]]
                             + [r.get(c,"") for c in extra_cols]
                             + [("" if full.get(f) is None else full.get(f)) for f in RECORD_FIELDS]
-                            + [name, code, rec.get("geoCode","")]
+                            + [name, code, rec.get("geoCode",""), lsoa]
                             + [r["_linkgroup"], r["_earliest"]])
             with open(outdir/(name+".csv"), "w", newline="", encoding="utf-8") as fh:
                 w=csv.writer(fh); w.writerow(header); w.writerows(snap)
@@ -539,8 +591,12 @@ def main():
             "full_records_written": len(week_records),
             "orgs_without_full_record": no_record,
             "fetch_errors_this_run": getattr(refresh_hq, "failed", {}),
+            "lsoa_resolved": lsoa_resolved,
+            "lsoa_unresolved": lsoa_unresolved,
+            "lsoa_border_mismatches": lsoa_border,
         }, indent=1, ensure_ascii=False))
         if no_record: print(f"WARNING: {len(no_record)} based-in org(s) have no full record this week (see fetch-report.json)")
+        print(f"lsoa: {lsoa_resolved} resolved, {lsoa_unresolved} unresolved, {len(lsoa_border)} border mismatch(es)")
     CACHE.write_text(json.dumps(cache, separators=(',',':'), sort_keys=True))
     LINKED_DATES.write_text(json.dumps(linked_cache, separators=(',',':'), sort_keys=True))
     save_records(records)
@@ -561,6 +617,7 @@ def main():
     for name in BOROUGH_NAMES:
         scopes[name] = based[name]
     block = {scope: compute_rich(rows) for scope, rows in scopes.items()}
+    block["by_lsoa"] = compute_by_lsoa(based)
     agg = {"latest": SNAPSHOT_DATE, "generated": SNAPSHOT_DATE, "snapshots": {}}
     if AGGREGATES.exists():
         try:
