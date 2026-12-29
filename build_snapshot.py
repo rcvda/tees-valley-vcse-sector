@@ -87,6 +87,35 @@ HERE = Path(__file__).resolve().parent
 SNAP_DIR = HERE/"data"/"snapshots"
 TIMESERIES = HERE/"data"/"tees-valley-vcse-timeseries.csv"
 AGGREGATES = HERE/"data"/"tees-valley-vcse-aggregates.json"
+POPULATION = HERE/"data"/"population-mid-year.csv"
+_POP = None
+def load_population():
+    """Committed per-year ONS mid-year population denominator (data/population-mid-year.csv),
+    keyed area -> year -> population. Read once; the weekly GitHub run needs no external source."""
+    global _POP
+    if _POP is None:
+        _POP = {}
+        if POPULATION.exists():
+            with open(POPULATION, encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    try: _POP.setdefault(row["area"], {})[int(row["year"])] = int(row["population"])
+                    except (KeyError, ValueError): pass
+    return _POP
+
+def density_block(area, snapshot_date, active):
+    """Derived VCFSE density for one area at one snapshot: active based-in orgs per 10,000
+    people. Denominator = ONS mid-year estimate for the snapshot's own calendar year, carrying
+    the latest held year forward for points past the newest estimate. Additive and derived —
+    rides on the point's already-published active count, never recomputes or alters it. Identical
+    per-10,000 definition to the England benchmark and the Local Evidence Dashboard."""
+    pops = load_population().get(area)
+    if not pops or not active: return None
+    y = int(str(snapshot_date)[:4])
+    py = y if y in pops else max(pops)
+    pop = pops[py]
+    return {"active_orgs": active, "population": pop, "population_year": py,
+            "per_10k": round(10000*active/pop, 1),
+            "source": "ONS mid-year population estimates (Nomis NM_2002_1)"}
 import json as _json
 _FCA_SOC_PATH = HERE/"data"/"cache"/"fca_society_types.json"
 FCA_SOC_TYPES = _json.loads(_FCA_SOC_PATH.read_text()) if _FCA_SOC_PATH.exists() else {}
@@ -618,6 +647,10 @@ def main():
         scopes[name] = based[name]
     block = {scope: compute_rich(rows) for scope, rows in scopes.items()}
     block["by_lsoa"] = compute_by_lsoa(based)
+    # derived VCFSE density per area (additive; rides on the active count, never alters it)
+    for _scope in [s for s in block if s != "by_lsoa"]:
+        _d = density_block(_scope, SNAPSHOT_DATE, block[_scope].get("active"))
+        if _d is not None: block[_scope]["vcse_density"] = _d
     agg = {"latest": SNAPSHOT_DATE, "generated": SNAPSHOT_DATE, "snapshots": {}}
     if AGGREGATES.exists():
         try:

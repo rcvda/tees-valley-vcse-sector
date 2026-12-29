@@ -9,6 +9,11 @@ Charity. The five earlier anchors (2019-01-01, 2022-01-01, 2024-10-01, 2026-03-0
 are **reconstructed** from archived register data (Charity Commission / FCA Mutuals / Companies
 House), not live captures — treat them as reconstructed estimates.
 
+## 2026-12-29 — VCFSE density derived field
+
+- Added `vcse_density` to every area block in `data/tees-valley-vcse-aggregates.json` (five boroughs + Tees Valley): active based-in orgs per 10,000 people = active / ONS mid-year population x 10,000 (1dp), identical to the England benchmark and Local Evidence Dashboard. Additive and derived — it rides on the already-published `active` count and never recomputes or alters any count or total.
+- Denominator is **time-varying**: each point uses its own calendar-year ONS mid-year estimate (Nomis NM_2002_1), carrying the latest held year forward for points past the newest estimate. Committed as `data/population-mid-year.csv` (built by `build_population.py`); the weekly runner (`build_snapshot.py`) now derives density on each run, and `backfill_density.py` applied it to all existing points.
+
 ## 2026-12-23 — Registered-office postcode + sub-borough geography (2021 LSOA)
 
 - The build now captures each organisation's registered-office **postcode** (previously blank -
