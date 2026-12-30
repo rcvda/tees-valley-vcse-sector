@@ -9,6 +9,12 @@ Charity. The five earlier anchors (2019-01-01, 2022-01-01, 2024-10-01, 2026-03-0
 are **reconstructed** from archived register data (Charity Commission / FCA Mutuals / Companies
 House), not live captures — treat them as reconstructed estimates.
 
+## 2026-12-30 — Charity email presence (Digital Presence)
+
+- New derived field `has_email` / `no_email` / `email_pct` on each scope of the recent snapshots: active registered charities with and without a recorded email. Charities only — the other registers carry no email.
+- Source: the Charity Commission’s monthly `publicextract.charity` (`charity_contact_email`), which the weekly Find That Charity feed does not carry. `build_charity_email.py` distils an extract to `data/charity-email-presence.txt.gz` (presence only — registered charity numbers that have an email, never the addresses); `build_snapshot.py` joins it each run; `backfill_charity_email.py` applied it to the existing captures (2026-11-24 → 2026-12-28) from their member CSVs. Refreshed when a new extract is filed.
+- Additive and derived; published counts are unchanged. Not present on the reconstructed anchors (built from counts, not records).
+
 ## 2026-12-29 — VCFSE density derived field
 
 - Added `vcse_density` to every area block in `data/tees-valley-vcse-aggregates.json` (five boroughs + Tees Valley): active based-in orgs per 10,000 people = active / ONS mid-year population x 10,000 (1dp), identical to the England benchmark and Local Evidence Dashboard. Additive and derived — it rides on the already-published `active` count and never recomputes or alters any count or total.

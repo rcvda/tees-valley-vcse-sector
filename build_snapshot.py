@@ -87,6 +87,18 @@ HERE = Path(__file__).resolve().parent
 SNAP_DIR = HERE/"data"/"snapshots"
 TIMESERIES = HERE/"data"/"tees-valley-vcse-timeseries.csv"
 AGGREGATES = HERE/"data"/"tees-valley-vcse-aggregates.json"
+EMAIL_PRESENCE = HERE/"data"/"charity-email-presence.txt.gz"
+EMAIL_SET = set()  # registered charity numbers with a recorded CCEW email; filled in main()
+def load_email_presence():
+    import gzip as _gz
+    s = set()
+    if EMAIL_PRESENCE.exists():
+        with _gz.open(EMAIL_PRESENCE, "rt", encoding="utf-8") as fh:
+            for ln in fh:
+                ln = ln.strip()
+                if ln and not ln.startswith("#"): s.add(ln)
+    return s
+
 POPULATION = HERE/"data"/"population-mid-year.csv"
 _POP = None
 def load_population():
@@ -496,6 +508,14 @@ def compute_rich(rows):
     o["social_enterprise"] = {"cic": sum(1 for r in active if r["_seg"] == "CICs"), "society_types": st}
     o["has_web"] = sum(1 for r in active if (r.get("url") or "").strip())
     o["web_pct"] = round(100*o["has_web"]/len(active), 1) if active else 0
+    # charities with a recorded email (CCEW charity_contact_email; charities only,
+    # since the other registers carry no email). Computed only when the presence
+    # lookup is loaded, so a missing lookup hides the stat rather than showing 0.
+    if EMAIL_SET:
+        he = sum(1 for r in char if (r.get("charityNumber") or "").strip() in EMAIL_SET)
+        o["has_email"] = he
+        o["no_email"] = len(char) - he
+        o["email_pct"] = round(100*he/len(char), 1) if char else 0
     top = sorted(active, key=lambda r: (income_of(r) or -1), reverse=True)[:10]
     o["top10"] = [{"name": r["name"], "income": round(income_of(r)) if income_of(r) else 0,
                    "segment": r["organisationTypePrimary"] or r["_seg"], "la": r["_la"],
@@ -645,6 +665,7 @@ def main():
     scopes = {"Tees Valley": [r for name in BOROUGH_NAMES for r in based[name]]}
     for name in BOROUGH_NAMES:
         scopes[name] = based[name]
+    EMAIL_SET.update(load_email_presence())
     block = {scope: compute_rich(rows) for scope, rows in scopes.items()}
     block["by_lsoa"] = compute_by_lsoa(based)
     # derived VCFSE density per area (additive; rides on the active count, never alters it)
